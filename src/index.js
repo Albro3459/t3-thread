@@ -237,6 +237,7 @@ export {
   SkillInstallationError,
   SKILL_FILES,
   SKILL_NAME,
+  SKILL_TARGETS,
 } from "./skill-install.js";
 export {
   BUNDLED_SCHEMAS,

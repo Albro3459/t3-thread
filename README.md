@@ -273,27 +273,51 @@ The bundled schemas are versioned and are included in the npm package.
 
 ## Claude and Codex skill installation
 
-The package includes a recovery skill at `skills/t3-thread/`: `SKILL.md`, `references/cli.md`, `references/workflows.md`, and `agents/openai.yaml` (a small Codex-style agent-interface metadata stub - display name, short description, default prompt - bundled alongside the skill; it is not part of the command reference). Install it for Claude or Codex:
+The package includes a recovery skill at `skills/t3-thread/`: `SKILL.md`, `references/cli.md`, `references/workflows.md`, and `agents/openai.yaml` (a small Codex-style agent-interface metadata stub - display name, short description, default prompt - bundled alongside the skill; it is not part of the command reference). Install it for exactly one target:
 
 ```bash
-t3-thread install --skills claude
-t3-thread install --skills codex
+t3-thread install --skills agents   # Claude Code and Codex
+t3-thread install --skills claude   # Claude Code only
+t3-thread install --skills codex    # Codex only
 ```
 
-The destinations mirror the `br0wser` convention:
+`agents` means both Claude Code and Codex. It keeps one copy in `~/.agents/skills`, which Codex reads, and links it from the Claude skills folder, since Claude Code only reads its own home.
 
-- Claude: `~/.claude/skills/t3-thread`
-- Codex: `$CODEX_HOME/skills/t3-thread`, or `~/.codex/skills/t3-thread` when `CODEX_HOME` is unset
+| Target | Installs | Removes if present |
+| --- | --- | --- |
+| `agents` | `~/.agents/skills/t3-thread`, plus a link `<claude home>/skills/t3-thread` to it | `<codex home>/skills/t3-thread` |
+| `claude` | `<claude home>/skills/t3-thread` | `~/.agents/skills/t3-thread` and `<codex home>/skills/t3-thread` |
+| `codex` | `~/.agents/skills/t3-thread`, with no Claude link | `<claude home>/skills/t3-thread` and `<codex home>/skills/t3-thread` |
 
-The installer validates the packaged source and copies only the allowlisted bundle files. It never silently removes an existing destination. If the destination already exists, choose an explicit policy:
+`<claude home>` is `$CLAUDE_CONFIG_DIR`, or `~/.claude` when it's unset. `<codex home>` is `$CODEX_HOME`, or `~/.codex` when it's unset. Codex still loads the older `<codex home>/skills` folder, so a copy there would list the skill twice. Each target removes this skill's copies it doesn't use, so switching targets leaves one copy.
 
-```bash
-t3-thread install --skills claude --overwrite
-t3-thread install --skills claude --backup
-t3-thread install --skills codex --backup
+Every run replaces the existing `t3-thread` entry in place, whether it's a folder or a link, with no backup and no prompt. The installer only touches entries named exactly `t3-thread` in those three skills folders, and it never creates the Claude or Codex home:
+
+- `agents` and `codex` create `~/.agents/skills` when it's missing.
+- `claude` fails when the Claude home is missing.
+- `agents` skips the Claude link when the Claude home is missing and says so in its output.
+- The legacy Codex copy is removed even when `<codex home>/skills` is a link, as in the shadow Codex home T3 Code uses.
+
+The installer prints what it installed, linked, and removed:
+
+```text
+target=agents
+installed-skill=/Users/me/.agents/skills/t3-thread
+linked-skill=/Users/me/.claude/skills/t3-thread
+removed-skill=/Users/me/.codex/skills/t3-thread
+source-skill=<package>/skills/t3-thread
+package-readme=<package>/README.md
+skill-md=/Users/me/.agents/skills/t3-thread/SKILL.md
+references=/Users/me/.agents/skills/t3-thread/references
 ```
 
-`--overwrite` replaces only the resolved `t3-thread` skill directory. `--backup` moves the existing directory to a timestamped sibling backup before installing. The installer rejects invalid targets and does not accept a user-controlled destination path. A failed `install` - a destination that already exists with neither `--overwrite` nor `--backup`, or an invalid/conflicting target - exits 3 with a `t3-thread.error.v1` error, the same code used for other rejected-arguments cases.
+`linked-skill` is replaced by `skipped-claude-link=no Claude home at <path>` when `agents` can't link, and there's one `removed-skill` line per removed copy.
+
+`install` exits 3 with a `t3-thread.error.v1` error on stderr, the same code used for other rejected-arguments cases, when:
+
+- There's no target or more than one (`INVALID_ARGUMENTS`, with the usage in the message).
+- `claude` finds no Claude home (`SKILL_INSTALL_FAILED`, `details.reason: "missing-claude-home"`).
+- It needs to write to or remove from `~/.agents/skills` or `<claude home>/skills`, and that folder or its parent is a symbolic link (`SKILL_INSTALL_FAILED`, `details.reason: "symlink"`). The installer won't write through those.
 
 ## Privacy and read-only guarantees
 

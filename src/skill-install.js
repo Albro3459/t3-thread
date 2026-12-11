@@ -1,4 +1,3 @@
-import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -29,10 +28,7 @@ export class SkillInstallationError extends T3ThreadError {
   }
 }
 
-function pathIsInside(parent, child) {
-  const relative = path.relative(parent, child);
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
-}
+export const SKILL_TARGETS = Object.freeze(["agents", "claude", "codex"]);
 
 function resolveHomeDirectory(homeDirectory = os.homedir()) {
   if (typeof homeDirectory !== "string" || homeDirectory.trim() === "") {
@@ -44,40 +40,50 @@ function resolveHomeDirectory(homeDirectory = os.homedir()) {
   return path.resolve(homeDirectory);
 }
 
-export function resolveSkillInstallTarget(agent, {
+function homeFromEnv(value, fallback) {
+  return value === undefined || value === "" ? fallback : path.resolve(value);
+}
+
+// agents keeps one copy in ~/.agents/skills, which Codex reads, and links it for Claude Code,
+// which only reads <claude home>/skills. Each target clears this skill's copies it doesn't use
+export function resolveSkillInstallTarget(target, {
   homeDirectory = os.homedir(),
   env = process.env,
 } = {}) {
   const home = resolveHomeDirectory(homeDirectory);
-  let skillsRoot;
+  const claudeHome = homeFromEnv(env.CLAUDE_CONFIG_DIR, path.join(home, ".claude"));
+  const codexHome = homeFromEnv(env.CODEX_HOME, path.join(home, ".codex"));
+  const agentsSkill = path.join(home, ".agents", "skills", SKILL_NAME);
+  const claudeSkill = path.join(claudeHome, "skills", SKILL_NAME);
+  const codexSkill = path.join(codexHome, "skills", SKILL_NAME);
 
-  if (agent === "claude") {
-    skillsRoot = path.join(home, ".claude", "skills");
-  } else if (agent === "codex") {
-    const codexHome = env.CODEX_HOME === undefined || env.CODEX_HOME === ""
-      ? path.join(home, ".codex")
-      : path.resolve(env.CODEX_HOME);
-    skillsRoot = path.join(codexHome, "skills");
+  let destination;
+  let claudeLink = null;
+  let stale;
+  if (target === "agents") {
+    destination = agentsSkill;
+    claudeLink = claudeSkill;
+    stale = [codexSkill];
+  } else if (target === "claude") {
+    destination = claudeSkill;
+    stale = [agentsSkill, codexSkill];
+  } else if (target === "codex") {
+    destination = agentsSkill;
+    stale = [claudeSkill, codexSkill];
   } else {
-    throw new ConfigurationError("Skill target must be claude or codex.", {
-      field: "agent",
-      value: agent,
-    });
-  }
-
-  const destination = path.join(skillsRoot, SKILL_NAME);
-  if (!pathIsInside(skillsRoot, destination) || path.basename(destination) !== SKILL_NAME) {
-    throw new SkillInstallationError("Resolved skill destination is outside the selected skills directory.", {
-      agent,
-      skillsRoot,
-      destination,
+    throw new ConfigurationError("Skill target must be agents, claude, or codex.", {
+      field: "target",
+      value: target,
     });
   }
 
   return Object.freeze({
-    agent,
-    skillsRoot,
+    target,
+    claudeHome,
+    codexHome,
     destination,
+    claudeLink,
+    stale: Object.freeze(stale),
   });
 }
 
@@ -140,19 +146,6 @@ export function validateBundledSkill(sourceRoot = BUNDLED_SKILL_ROOT) {
   return resolvedSourceRoot;
 }
 
-function makeBackupPath(destination, now, randomBytes) {
-  const stamp = new Date(now()).toISOString().replace(/[:.]/gu, "-");
-  const suffix = randomBytes(4).toString("hex");
-  return path.join(path.dirname(destination), `.${SKILL_NAME}.backup-${stamp}-${suffix}`);
-}
-
-function makeTemporaryPath(destination, randomBytes) {
-  return path.join(
-    path.dirname(destination),
-    `.${SKILL_NAME}.install-${process.pid}-${randomBytes(4).toString("hex")}`,
-  );
-}
-
 function copyBundledSkill(sourceRoot, destination) {
   for (const relativePath of SKILL_FILES) {
     const sourcePath = path.join(sourceRoot, relativePath);
@@ -199,90 +192,83 @@ function assertNoSymlinkedSkillParent(skillsRoot, details) {
   }
 }
 
-export function installBundledSkill(agent, {
+export function installBundledSkill(target, {
   homeDirectory = os.homedir(),
   env = process.env,
   sourceRoot = BUNDLED_SKILL_ROOT,
-  overwrite = false,
-  backup = false,
-  now = Date.now,
-  randomBytes = crypto.randomBytes,
 } = {}) {
   const source = validateBundledSkill(sourceRoot);
-  const target = resolveSkillInstallTarget(agent, { homeDirectory, env });
-  const destination = target.destination;
-  const parent = path.dirname(destination);
-  assertNoSymlinkedSkillParent(target.skillsRoot, {
-    agent,
-    skillsRoot: target.skillsRoot,
-    destination,
-  });
-  if (!pathIsInside(target.skillsRoot, destination)) {
-    throw new SkillInstallationError("Skill installation target escaped the selected skills directory.", {
-      agent,
-      skillsRoot: target.skillsRoot,
-      destination,
-    });
-  }
-
-  fs.mkdirSync(parent, { recursive: true });
-  const destinationExists = existingPath(destination);
-  if (destinationExists && !overwrite && !backup) {
+  const plan = resolveSkillInstallTarget(target, { homeDirectory, env });
+  const { destination, claudeHome } = plan;
+  const hasClaudeHome = existingPath(claudeHome);
+  if (target === "claude" && !hasClaudeHome) {
     throw new SkillInstallationError(
-      "The destination already exists; pass --overwrite or --backup to replace it.",
+      `No Claude home at ${claudeHome}. Start Claude Code once or set CLAUDE_CONFIG_DIR.`,
       {
-        agent,
-        destination,
-        overwriteRequired: true,
+        target,
+        claudeHome,
+        reason: "missing-claude-home",
       },
     );
   }
 
-  const temporary = makeTemporaryPath(destination, randomBytes);
-  let backupPath = null;
+  const claudeLink = hasClaudeHome ? plan.claudeLink : null;
+  const stale = plan.stale.filter(existingPath);
+  // T3 Code runs Codex with a shadow CODEX_HOME whose skills folder links to ~/.codex/skills,
+  // so only the Claude and ~/.agents skills folders must not be links
+  const codexSkills = path.join(plan.codexHome, "skills");
+  for (const skillPath of [destination, claudeLink, ...stale]) {
+    if (skillPath === null || path.dirname(skillPath) === codexSkills) continue;
+    assertNoSymlinkedSkillParent(path.dirname(skillPath), {
+      target,
+      skillsRoot: path.dirname(skillPath),
+      destination: skillPath,
+    });
+  }
+
+  const removed = [];
   try {
-    fs.mkdirSync(temporary);
-    copyBundledSkill(source, temporary);
+    fs.mkdirSync(path.dirname(destination), { recursive: true });
+    fs.rmSync(destination, { recursive: true, force: true });
+    fs.mkdirSync(destination);
+    copyBundledSkill(source, destination);
 
-    if (destinationExists) {
-      if (backup) {
-        backupPath = makeBackupPath(destination, now, randomBytes);
-        if (existingPath(backupPath)) {
-          throw new SkillInstallationError("Could not create a unique skill backup path.", {
-            destination,
-            backupPath,
-          });
-        }
-        fs.renameSync(destination, backupPath);
-      } else {
-        fs.rmSync(destination, { recursive: true, force: true });
-      }
+    if (claudeLink) {
+      fs.mkdirSync(path.dirname(claudeLink), { recursive: true });
+      fs.rmSync(claudeLink, { recursive: true, force: true });
+      fs.symlinkSync(destination, claudeLink, "dir");
     }
 
-    fs.renameSync(temporary, destination);
+    // A stale path in a skills folder linked to one written above is the new copy or link, and one
+    // in a folder linked to another stale folder was cleared with it
+    const writtenFolders = [destination, claudeLink]
+      .filter((skillPath) => skillPath !== null)
+      .map((skillPath) => fs.realpathSync(path.dirname(skillPath)));
+    for (const skillPath of stale) {
+      if (!existingPath(skillPath) || writtenFolders.includes(fs.realpathSync(path.dirname(skillPath)))) continue;
+      fs.rmSync(skillPath, { recursive: true, force: true });
+      removed.push(skillPath);
+    }
   } catch (error) {
-    if (existingPath(temporary)) {
-      fs.rmSync(temporary, { recursive: true, force: true });
-    }
-    if (backupPath && !existingPath(destination) && existingPath(backupPath)) {
-      fs.renameSync(backupPath, destination);
-    }
     if (error instanceof T3ThreadError) throw error;
     throw new SkillInstallationError("Unable to install the bundled skill.", {
-      agent,
+      target,
       source,
       destination,
-      backupPath,
+      claudeLink,
+      removed,
+      error: error.message,
     }, error);
   }
 
   return Object.freeze({
-    agent,
+    target,
     source,
     destination,
-    backupPath,
+    claudeHome,
+    claudeLink,
+    removed: Object.freeze(removed),
     packageReadme: path.join(PACKAGE_ROOT, "README.md"),
-    replaced: destinationExists,
   });
 }
 

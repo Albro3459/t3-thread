@@ -3,6 +3,21 @@
 Notable changes to `t3-thread`, by release. The package is pre-1.0; see the "Schema and
 compatibility policy" section of `README.md` for the rules governing schema versioning.
 
+## 0.2.2
+
+- `install --skills agents` sets up the skill for both Claude Code and Codex. It keeps one copy in
+  `~/.agents/skills/t3-thread`, which Codex reads, and links `<claude home>/skills/t3-thread` to it.
+- `install` takes one target: `agents`, `claude`, or `codex`. `codex` now installs to
+  `~/.agents/skills/t3-thread`.
+- Each run replaces the existing `t3-thread` folder or link in place, so `--overwrite` and `--backup`
+  are gone.
+- Each target removes the skill's copies it doesn't use, including the older
+  `<codex home>/skills/t3-thread`, so Codex doesn't list the skill twice.
+- The Claude home is `$CLAUDE_CONFIG_DIR`, or `~/.claude` when it's unset. When the Claude home is
+  missing, `claude` fails and `agents` skips the link.
+- `install` output starts with `target=` in place of `agent=` and lists what it installed, linked,
+  and removed. `installBundledSkill` returns the same paths under `target` in place of `agent`.
+
 ## 0.2.1
 
 - Renamed `t3-session` to `t3-thread` to better describe the tool.

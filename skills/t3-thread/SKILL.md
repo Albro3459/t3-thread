@@ -75,7 +75,7 @@ t3-thread find --title "project topic" --format json
 `list --format json` shape (envelope + one truncated thread; `find --format json` returns the identical per-thread shape under `.threads`, plus `filters`/`ordering`/`count` and no `limit`/`offset`/`hasMore`):
 
 ```json
-{ "schemaVersion": "t3-thread.list.v1", "toolVersion": "0.2.1",
+{ "schemaVersion": "t3-thread.list.v1", "toolVersion": "0.2.2",
   "filters": { "project": null, "since": null, "before": null },
   "ordering": { "sortBy": "updatedAt", "direction": "asc" },
   "limit": 50, "offset": 0, "count": 7, "hasMore": false,
@@ -122,7 +122,7 @@ t3-thread participants THREAD_ID --limit 20 --offset 20 --reverse --format json
 `participants --format json` shape:
 
 ```json
-{ "schemaVersion": "t3-thread.participants.v1", "toolVersion": "0.2.1", "threadId": "THREAD_ID",
+{ "schemaVersion": "t3-thread.participants.v1", "toolVersion": "0.2.2", "threadId": "THREAD_ID",
   "ordering": { "sortBy": "firstSeenAt", "direction": "asc" }, "selection": null,
   "counts": { "total": 3, "participants": 3, "roots": 3, "withExplicitParent": 0, "unresolvedParents": 0 },
   "hierarchyAvailable": false,
@@ -135,8 +135,7 @@ Diagnose and install:
 ```bash
 t3-thread doctor --format json
 t3-thread schema thread.v1
-t3-thread install --skills claude
-t3-thread install --skills codex --backup
+t3-thread install --skills agents   # Claude Code and Codex
 ```
 
 Every command's failure path uses `t3-thread.error.v1` on stderr (`schemaVersion`, `code`, `message`, `details` - no `toolVersion`):

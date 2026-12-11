@@ -11,7 +11,7 @@ import {
 import { doctorExitCode, formatDoctorHuman } from "./doctor.js";
 import { createT3ThreadClient } from "./index.js";
 import { normalizeTailOptions } from "./query-options.js";
-import { installBundledSkill } from "./skill-install.js";
+import { SKILL_TARGETS, installBundledSkill } from "./skill-install.js";
 import { formatBundledSchema } from "./schema.js";
 import {
   formatDoctorJson,
@@ -351,10 +351,14 @@ export function formatHelp() {
     "  doctor                  Check the local T3 installation",
     "    --format json          Emit machine-readable diagnostics",
     "  schema <name>           Print a bundled schema",
-    "  install --skills <agent>",
-    "                          Install the bundled recovery skill",
-    "    --overwrite            Replace an existing skill directory",
-    "    --backup               Back up an existing skill before replacing",
+    "  install --skills <agents|claude|codex>",
+    "                          Install the bundled recovery skill for exactly one target",
+    "    agents                 Both Claude Code and Codex: one copy in ~/.agents/skills,",
+    "                            linked from <claude home>/skills",
+    "    claude                 Claude Code only: <claude home>/skills",
+    "    codex                  Codex only: ~/.agents/skills",
+    "                          Replaces the skill in place and removes its copies the target",
+    "                          doesn't use. <claude home> is $CLAUDE_CONFIG_DIR or ~/.claude",
     "  help                    Show this help",
   ].join("\n");
 }
@@ -799,42 +803,18 @@ async function handleDoctor(options) {
   };
 }
 
-function parseInstallOptions(args) {
-  if (args[0] !== "--skills") {
-    throw new InvalidArgumentsError('install requires "--skills <claude|codex>".', {
+const INSTALL_USAGE = "t3-thread install --skills <agents|claude|codex>";
+
+function parseInstallTarget(args) {
+  if (args.length !== 2 || args[0] !== "--skills" || !SKILL_TARGETS.includes(args[1])) {
+    throw new InvalidArgumentsError(`install requires exactly one target. Usage: ${INSTALL_USAGE}`, {
       command: "install",
-      expected: "--skills <claude|codex>",
+      expected: INSTALL_USAGE,
+      args,
     });
   }
 
-  const agent = args[1];
-  if (agent !== "claude" && agent !== "codex") {
-    throw new InvalidArgumentsError('install requires a skills target of "claude" or "codex".', {
-      command: "install",
-      field: "skills",
-      value: agent,
-    });
-  }
-
-  let overwrite = false;
-  let backup = false;
-  for (const argument of args.slice(2)) {
-    if (argument === "--overwrite") {
-      overwrite = true;
-      continue;
-    }
-    if (argument === "--backup") {
-      backup = true;
-      continue;
-    }
-
-    throw new InvalidArgumentsError(`Unknown install option: ${argument}`, {
-      command: "install",
-      option: argument,
-    });
-  }
-
-  return { agent, overwrite, backup };
+  return args[1];
 }
 
 async function handleSchema(options) {
@@ -852,24 +832,29 @@ async function handleSchema(options) {
 
 async function handleInstall(options) {
   if (options.title !== undefined || options.rawJsonl || options.format !== undefined) {
-    throw new InvalidArgumentsError("install only supports --skills, --overwrite, and --backup.", {
+    throw new InvalidArgumentsError(`install only supports --skills. Usage: ${INSTALL_USAGE}`, {
       command: "install",
+      expected: INSTALL_USAGE,
     });
   }
 
   rejectOptions(options, "install", [...LIST_ONLY_OPTIONS, ...TURN_OPTIONS]);
 
-  const installOptions = parseInstallOptions(options.args);
-  const result = installBundledSkill(installOptions.agent, installOptions);
+  const result = installBundledSkill(parseInstallTarget(options.args));
   const lines = [
-    `agent=${result.agent}`,
+    `target=${result.target}`,
     `installed-skill=${result.destination}`,
-    `source-skill=${result.source}`,
-    `package-readme=${result.packageReadme}`,
   ];
-  if (result.backupPath) {
-    lines.push(`backup=${result.backupPath}`);
+  if (result.claudeLink) {
+    lines.push(`linked-skill=${result.claudeLink}`);
+  } else if (result.target === "agents") {
+    lines.push(`skipped-claude-link=no Claude home at ${result.claudeHome}`);
   }
+  for (const removed of result.removed) {
+    lines.push(`removed-skill=${removed}`);
+  }
+  lines.push(`source-skill=${result.source}`);
+  lines.push(`package-readme=${result.packageReadme}`);
   lines.push(`skill-md=${result.destination}/SKILL.md`);
   lines.push(`references=${result.destination}/references`);
   return { output: `${lines.join("\n")}\n` };

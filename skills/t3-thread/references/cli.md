@@ -21,7 +21,7 @@ Every command shares this set; sections below note only the codes reachable from
 | 0 | Success | Normal output, or a valid empty result (e.g. an offset past the end) |
 | 1 | Unexpected failure | Any error not classified below |
 | 2 | Thread not found | `get`/`participants`/`tail` on an ID that matches nothing; `tail` when the thread disappears mid-run; `get`/`participants` with an exact `--turn` that matches nothing (see below) |
-| 3 | Invalid arguments | Rejected or malformed options; validated before SQLite is opened; a failed `install` (conflicting or invalid target) |
+| 3 | Invalid arguments | Rejected or malformed options; validated before SQLite is opened; a failed `install` (missing or extra target, missing Claude home, symlinked skills folder) |
 | 4 | Database unavailable | Missing/unreadable database, missing projection schema, unreadable provider log, or a `tail` cycle that exhausts its retries |
 | 5 | Raw JSONL partially unreadable | `get --raw-jsonl` hit at least one malformed provider line; valid records are still emitted on stdout, diagnostics on stderr |
 
@@ -58,7 +58,7 @@ Output: `--format json` and `--format jsonl` emit the `t3-thread.list.v1` envelo
 ```json
 {
   "schemaVersion": "t3-thread.list.v1",
-  "toolVersion": "0.2.1",
+  "toolVersion": "0.2.2",
   "filters": { "project": null, "since": null, "before": null },
   "ordering": { "sortBy": "updatedAt", "direction": "asc" },
   "limit": 50,
@@ -129,7 +129,7 @@ Bounded output carries a `selection` object on the normalized thread: `kind` (`"
 ```json
 {
   "schemaVersion": "t3-thread.thread.v1",
-  "toolVersion": "0.2.1",
+  "toolVersion": "0.2.2",
   "thread": { "id": "THREAD_ID", "title": "Example thread title", "...": "..." },
   "turns": [
     { "turnId": "turn-2", "state": "completed", "requestedAt": "2026-01-01T00:01:00.000Z", "...": "..." }
@@ -155,7 +155,7 @@ Bounded output carries a `selection` object on the normalized thread: `kind` (`"
 ```json
 {
   "schemaVersion": "t3-thread.thread.v1",
-  "toolVersion": "0.2.1",
+  "toolVersion": "0.2.2",
   "thread": { "id": "THREAD_ID", "...": "..." },
   "turns": [],
   "messages": [],
@@ -361,7 +361,7 @@ Exit codes (see [Exit codes](#exit-codes)):
 ```json
 {
   "schemaVersion": "t3-thread.participants.v1",
-  "toolVersion": "0.2.1",
+  "toolVersion": "0.2.2",
   "threadId": "THREAD_ID",
   "ordering": { "sortBy": "firstSeenAt", "direction": "asc" },
   "selection": null,
@@ -396,7 +396,7 @@ Exit codes (see [Exit codes](#exit-codes)):
 ```json
 {
   "schemaVersion": "t3-thread.participants.v1",
-  "toolVersion": "0.2.1",
+  "toolVersion": "0.2.2",
   "threadId": "THREAD_ID",
   "ordering": { "sortBy": "firstSeenAt", "direction": "asc" },
   "selection": null,
@@ -476,7 +476,7 @@ Title search is trimmed, case-insensitive, parameterized, excludes deleted threa
 ```json
 {
   "schemaVersion": "t3-thread.find.v1",
-  "toolVersion": "0.2.1",
+  "toolVersion": "0.2.2",
   "filters": { "title": "topic" },
   "ordering": { "sortBy": "updatedAt", "direction": "asc" },
   "count": 2,
@@ -530,23 +530,18 @@ Schema output is written to stdout and is suitable for redirecting into a fixtur
 
 ## Install the bundled skill
 
-The package includes a sanitized recovery skill bundle. Install it for one agent target:
+The package includes a sanitized recovery skill bundle. Install it for exactly one target:
 
 ```bash
-t3-thread install --skills claude
-t3-thread install --skills codex
+t3-thread install --skills agents   # Claude Code and Codex
+t3-thread install --skills claude   # Claude Code only
+t3-thread install --skills codex    # Codex only
 ```
 
-Destinations are `~/.claude/skills/t3-thread` for Claude and `$CODEX_HOME/skills/t3-thread`, or `~/.codex/skills/t3-thread` when `CODEX_HOME` is unset. Alongside `SKILL.md` and `references/`, the installed directory carries `agents/openai.yaml` - a small Codex-style agent-interface metadata stub (display name, short description, default prompt) bundled with the skill; it is not a command reference and does not need to be read to use the CLI.
+`agents` means both Claude Code and Codex: one copy in `~/.agents/skills/t3-thread`, which Codex reads, linked from `<claude home>/skills/t3-thread` for Claude Code. `claude` installs a copy in `<claude home>/skills/t3-thread` only. `codex` installs a copy in `~/.agents/skills/t3-thread` with no Claude link. `<claude home>` is `$CLAUDE_CONFIG_DIR` or `~/.claude`, and `<codex home>` is `$CODEX_HOME` or `~/.codex`. Alongside `SKILL.md` and `references/`, the installed directory carries `agents/openai.yaml` - a small Codex-style agent-interface metadata stub (display name, short description, default prompt) bundled with the skill; it is not a command reference and does not need to be read to use the CLI.
 
-An existing destination is never silently removed. Choose one explicit replacement policy:
+Each run replaces the existing `t3-thread` entry in place, folder or link, with no backup. It also removes this skill's copies the target doesn't use, including the legacy `<codex home>/skills/t3-thread`, so Codex doesn't list the skill twice. It only touches entries named `t3-thread` in those skills folders and never creates the Claude or Codex home. When the Claude home is missing, `agents` skips the link and prints `skipped-claude-link=...`, and `claude` fails.
 
-```bash
-t3-thread install --skills claude --overwrite
-t3-thread install --skills claude --backup
-t3-thread install --skills codex --backup
-```
+Output lists what changed, one `key=value` per line: `target`, `installed-skill`, `linked-skill` (or `skipped-claude-link`), one `removed-skill` per removed copy, then `source-skill`, `package-readme`, `skill-md`, and `references`.
 
-`--overwrite` replaces the existing directory. `--backup` moves it to a timestamped sibling backup before installing. The installer copies only the package's allowlisted skill files and rejects a missing or malformed source bundle.
-
-`install` fails with exit 3 (not 2 or 4) in two cases: the destination already exists and neither `--overwrite` nor `--backup` was given (`"The destination already exists; pass --overwrite or --backup to replace it."`), or the target itself is invalid - an unsupported `--skills` value, a symlinked skills directory, or a resolved path that escapes the selected skills directory. Both surface as a `t3-thread.error.v1` error on stderr, exit 3, same as any other rejected-arguments case.
+`install` fails with exit 3 (not 2 or 4) and a `t3-thread.error.v1` error on stderr when there's no target or more than one (`INVALID_ARGUMENTS`, usage in the message), when `claude` finds no Claude home (`SKILL_INSTALL_FAILED`, `details.reason: "missing-claude-home"`), or when it needs to write to or remove from `~/.agents/skills` or `<claude home>/skills` and that folder or its parent is a symbolic link (`SKILL_INSTALL_FAILED`, `details.reason: "symlink"`).
